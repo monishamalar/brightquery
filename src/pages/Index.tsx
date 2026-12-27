@@ -70,7 +70,13 @@ const Index = () => {
       </main>
 
       <PostGigDialog open={dialogOpen} onOpenChange={setDialogOpen} onSubmit={addGig} />
-      {selectedGig && <AiRoadmapPanel gig={selectedGig} onClose={() => setSelectedGig(null)} />}
+      {selectedGig && (
+        <AiRoadmapPanel
+          key={selectedGig.id}
+          gig={selectedGig}
+          onClose={() => setSelectedGig(null)}
+        />
+      )}
     </div>
   );
 };

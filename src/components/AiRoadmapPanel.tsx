@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, Send, Sparkles, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,27 +11,72 @@ interface AiRoadmapPanelProps {
   onClose: () => void;
 }
 
+type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+const MAX_REQUEST_MESSAGES = 20;
+
+const getReply = (data: unknown): string => {
+  if (!data || typeof data !== "object") return "";
+
+  const response = data as {
+    error?: string;
+    content?: string;
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+
+  if (response.error) throw new Error(response.error);
+
+  return response.choices?.[0]?.message?.content || response.content || "";
+};
+
 const AiRoadmapPanel = ({ gig, onClose }: AiRoadmapPanelProps) => {
-  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [requestMessages, setRequestMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  const projectContext = {
+    title: gig.title,
+    description: gig.description,
+    budget: gig.budget,
+    category: gig.category,
+  };
 
   const generateRoadmap = async () => {
     setLoading(true);
     const systemContext = `Generate a step-by-step project roadmap for: "${gig.title}". Description: ${gig.description}. Budget: $${gig.budget}. Category: ${gig.category}.`;
-    const userMsg = { role: "user" as const, content: systemContext };
-    setMessages([userMsg]);
+    const userMsg: ChatMessage = { role: "user", content: systemContext };
+    setRequestMessages([userMsg]);
+    setMessages([]);
 
     try {
       const { data, error } = await supabase.functions.invoke("chat", {
-        body: { messages: [userMsg], systemPrompt: "You are a project roadmap expert. Generate clear, actionable step-by-step roadmaps for freelance gigs. Use markdown formatting with numbered steps, timelines, and deliverables." },
+        body: {
+          messages: [userMsg],
+          projectContext,
+          requestType: "roadmap",
+        },
       });
 
       if (error) throw error;
-      const reply = data?.choices?.[0]?.message?.content || data?.content || "Failed to generate roadmap.";
-      setMessages((prev) => [...prev, { role: "assistant", content: reply }]);
-    } catch (e: any) {
-      setMessages((prev) => [...prev, { role: "assistant", content: `⚠️ Error: ${e.message}` }]);
+      const reply = getReply(data);
+      if (!reply) throw new Error("The AI returned an empty response.");
+
+      const assistantMsg: ChatMessage = { role: "assistant", content: reply };
+      setMessages([assistantMsg]);
+      setRequestMessages([userMsg, assistantMsg]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to generate a roadmap.";
+      setMessages([{ role: "assistant", content: `⚠️ Error: ${message}` }]);
+      setRequestMessages([]);
     } finally {
       setLoading(false);
     }
@@ -39,22 +84,38 @@ const AiRoadmapPanel = ({ gig, onClose }: AiRoadmapPanelProps) => {
 
   const askQuestion = async () => {
     if (!input.trim() || loading) return;
-    const userMsg = { role: "user" as const, content: input };
-    const updatedMessages = [...messages, userMsg];
-    setMessages(updatedMessages);
+    const userMsg: ChatMessage = { role: "user", content: input.trim() };
+    const updatedRequestMessages = [
+      ...requestMessages,
+      userMsg,
+    ].slice(-MAX_REQUEST_MESSAGES);
+    setMessages((prev) => [...prev, userMsg]);
+    setRequestMessages(updatedRequestMessages);
     setInput("");
     setLoading(true);
 
     try {
       const { data, error } = await supabase.functions.invoke("chat", {
-        body: { messages: updatedMessages, systemPrompt: `You are a project roadmap expert helping with the gig: "${gig.title}". Answer questions clearly and concisely.` },
+        body: {
+          messages: updatedRequestMessages,
+          projectContext,
+          requestType: "chat",
+        },
       });
 
       if (error) throw error;
-      const reply = data?.choices?.[0]?.message?.content || data?.content || "No response.";
-      setMessages((prev) => [...prev, { role: "assistant", content: reply }]);
-    } catch (e: any) {
-      setMessages((prev) => [...prev, { role: "assistant", content: `⚠️ Error: ${e.message}` }]);
+      const reply = getReply(data);
+      if (!reply) throw new Error("The AI returned an empty response.");
+
+      const assistantMsg: ChatMessage = { role: "assistant", content: reply };
+      setMessages((prev) => [...prev, assistantMsg]);
+      setRequestMessages((prev) =>
+        [...prev, assistantMsg].slice(-MAX_REQUEST_MESSAGES),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to get a response.";
+      setMessages((prev) => [...prev, { role: "assistant", content: `⚠️ Error: ${message}` }]);
+      setRequestMessages((prev) => prev.slice(0, -1));
     } finally {
       setLoading(false);
     }
@@ -82,9 +143,26 @@ const AiRoadmapPanel = ({ gig, onClose }: AiRoadmapPanelProps) => {
             </Button>
           </div>
         )}
-        {messages.filter(m => m.role === "assistant").map((msg, i) => (
-          <div key={i} className="prose prose-sm max-w-none text-foreground">
-            <ReactMarkdown>{msg.content}</ReactMarkdown>
+        {messages.map((msg, i) => (
+          <div
+            key={i}
+            className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+          >
+            <div
+              className={
+                msg.role === "user"
+                  ? "max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2 text-primary-foreground"
+                  : "max-w-[90%] rounded-2xl rounded-bl-md bg-muted px-4 py-3 text-foreground"
+              }
+            >
+              {msg.role === "assistant" ? (
+                <div className="prose prose-sm max-w-none text-foreground">
+                  <ReactMarkdown>{msg.content}</ReactMarkdown>
+                </div>
+              ) : (
+                <p className="whitespace-pre-wrap text-sm">{msg.content}</p>
+              )}
+            </div>
           </div>
         ))}
         {loading && messages.length > 0 && (
@@ -93,12 +171,13 @@ const AiRoadmapPanel = ({ gig, onClose }: AiRoadmapPanelProps) => {
             <span className="text-sm">Generating...</span>
           </div>
         )}
+        <div ref={messagesEndRef} />
       </div>
 
       <div className="p-4 border-t border-border">
         <div className="flex gap-2">
           <Input
-            placeholder="Ask doubt..."
+            placeholder="Ask about this gig..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && askQuestion()}
